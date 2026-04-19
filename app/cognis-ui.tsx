@@ -1,6 +1,7 @@
 
 "use client";
 import { useState, useEffect, useRef, useCallback } from "react";
+import { GoogleGenAI } from "@google/genai";
 
 // ═══════════════════════════════════════════════════════════════
 //  COGNIS v6  ·  Cognition Economy Platform
@@ -176,13 +177,13 @@ const AGENTS: any = {
 
 // ─── USERS ────────────────────────────────────────────────────
 const USERS: any = {
-  u1:{ n:"Mira Kaya",   av:"MK", score:82, followers:"2.4K", title:"Product Designer" },
-  u2:{ n:"Ren Levi",    av:"RL", score:34, followers:"89",   title:"Researcher", isNew:true },
-  u3:{ n:"Kai Vance",   av:"KV", score:71, followers:"1.1K", title:"Engineer" },
-  u4:{ n:"Zoe Müller",  av:"ZM", score:58, followers:"634",  title:"Writer" },
-  u5:{ n:"Omar Aydın",  av:"OA", score:77, followers:"890",  title:"Strategist" },
-  u6:{ n:"Lena Park",   av:"LP", score:91, followers:"5.2K", title:"Founder" },
-  me:{ n:"Sen",         av:"ME", score:67, followers:"312",  title:"Creator" },
+  u1:{ n:"Mira Kaya",   av:"MK", score:82, followers:2400, title:"Product Designer", isFollowing: false },
+  u2:{ n:"Ren Levi",    av:"RL", score:34, followers:89,   title:"Researcher", isNew:true, isFollowing: false },
+  u3:{ n:"Kai Vance",   av:"KV", score:71, followers:1100, title:"Engineer", isFollowing: false },
+  u4:{ n:"Zoe Müller",  av:"ZM", score:58, followers:634,  title:"Writer", isFollowing: false },
+  u5:{ n:"Omar Aydın",  av:"OA", score:77, followers:890,  title:"Strategist", isFollowing: false },
+  u6:{ n:"Lena Park",   av:"LP", score:91, followers:5200, title:"Founder", isFollowing: false },
+  me:{ n:"Sen",         av:"ME", score:67, followers:312,  title:"Creator" },
 };
 
 const getUser = (uid: string) => USERS[uid] || USERS.me;
@@ -269,7 +270,7 @@ const UHead = ({ uid, ago, type, isAgent=false, agId, onOpenProfile }: any) => {
           </div>
           <div style={{ display:"flex", gap:6, alignItems:"center", marginTop:1 }}>
             <Mono s={9} c={TH.sub}>{ago} önce</Mono>
-            {u.followers && !isAgent && <Mono s={9} c={TH.muted}>· {u.followers}</Mono>}
+            {u.followers !== undefined && !isAgent && <Mono s={9} c={TH.muted}>· {fmt(u.followers)} takipçi</Mono>}
           </div>
         </div>
       </div>
@@ -695,7 +696,7 @@ const ImageCard = ({ item, onToast, onOpenProfile }: any) => {
     <div className="fu" style={{ borderRadius:18, overflow:"hidden",
       border:`1px solid ${TH.border}`, boxShadow:`0 4px 20px ${TH.shadow}` }}>
       <div style={{ height:240, cursor:"pointer", position:"relative", overflow:"hidden",
-        background:`radial-gradient(ellipse at ${40+pan.x*.08}% ${45+pan.y*.08}%,${p[2]},${p[1]},${p[0]})`,
+        background: item.generatedImage ? `url(${item.generatedImage}) center/cover no-repeat` : `radial-gradient(ellipse at ${40+pan.x*.08}% ${45+pan.y*.08}%,${p[2]},${p[1]},${p[0]})`,
         transition:"background .3s" }}
         onClick={()=>setRevealed(v=>!v)}
         onPointerMove={e=>{const r=e.currentTarget.getBoundingClientRect();setPan({x:(e.clientX-r.left-r.width/2)/2,y:(e.clientY-r.top-r.height/2)/2});}}
@@ -997,6 +998,7 @@ const StoryViewer = ({ story, onClose }: any) => {
   useEffect(()=>{
     const t=setInterval(()=>setProg(v=>{if(v>=100){clearInterval(t);setTimeout(onClose,80);return 100;}return v+.5;}),30);
     return()=>clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
   return (
     <div style={{ position:"absolute",inset:0,zIndex:130,
@@ -1513,7 +1515,7 @@ const CommunityPage = ({ onToast }: any) => {
 };
 
 // ── CREATOR ───────────────────────────────────────────────────
-const CreatorPage = ({ onClose, onPublish }: any) => {
+const CreatorPage = ({ onClose, onPublish, onToast }: any) => {
   const MODES: any[] = [
     { id:"pulse", label:"Pulse",    icon:"⚡", c:TH.orange, desc:"Anlık düşünce" },
     { id:"sync",  label:"Sync",     icon:"◈",  c:TH.blue,   desc:"AI ile derinleştir" },
@@ -1524,6 +1526,7 @@ const CreatorPage = ({ onClose, onPublish }: any) => {
   ];
   const [mode, setMode] = useState<any>(null);
   const [text, setText] = useState("");
+  const [aspectRatio, setAspectRatio] = useState("1:1");
   const [aiRes, setAiRes] = useState<any>(null);
   const [aiLoad, setAiLoad] = useState(false);
   const [step, setStep] = useState("select"); // select|write|ai
@@ -1560,11 +1563,44 @@ const CreatorPage = ({ onClose, onPublish }: any) => {
   };
 
   const publish = (finalText: string) => {
-    onPublish?.({text:finalText,mode:mode?.id,aiRes});
+    onPublish?.({text:finalText,mode:mode?.id,aiRes,imageUrl:genImageUrl});
     onClose?.();
   };
 
   const m = mode;
+
+  const [genImageUrl, setGenImageUrl] = useState<string|null>(null);
+  const [imgGenLoad, setImgGenLoad] = useState(false);
+
+  const generateImage = async () => {
+    if (!text.trim()) return;
+    setImgGenLoad(true);
+    try {
+      const apiKey = process.env.NEXT_PUBLIC_GEMINI_API_KEY;
+      if (!apiKey) {
+        throw new Error("GEMINI_API_KEY is not set");
+      }
+      const ai = new GoogleGenAI({ apiKey });
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash-image',
+        contents: { parts: [{ text: text }] },
+        config: { imageConfig: { aspectRatio } }
+      });
+      for (const part of response.candidates?.[0]?.content?.parts || []) {
+        if (part.inlineData && part.inlineData.data) {
+          const base64EncodeString = part.inlineData.data;
+          setGenImageUrl(`data:${part.inlineData.mimeType};base64,${base64EncodeString}`);
+          break;
+        }
+      }
+      if (onToast) onToast("Görsel üretildi!", TH.green);
+    } catch(e) {
+      console.error(e);
+      setGenImageUrl(null);
+      if (onToast) onToast("Görsel üretilemedi, lütfen tekrar deneyin.", TH.red);
+    }
+    setImgGenLoad(false);
+  };
 
   return (
     <div style={{ position:"absolute",inset:0,zIndex:200,background:TH.bg,
@@ -1629,16 +1665,41 @@ const CreatorPage = ({ onClose, onPublish }: any) => {
               onFocus={e=>(e.target.style.borderColor=m.c)}
               onBlur={e=>(e.target.style.borderColor=TH.border)}
             />
+            {m.id === "image" && (
+              <div style={{ display:"flex", gap:10 }}>
+                {["1:1", "16:9", "4:3"].map(ar => (
+                  <button key={ar} onClick={() => setAspectRatio(ar)} style={{
+                    flex:1, background: aspectRatio === ar ? TH.purple : TH.purpleL,
+                    color: aspectRatio === ar ? "#fff" : TH.purple,
+                    border: `1px solid ${TH.purple}25`, borderRadius:8,
+                    padding:"6px 0", cursor:"pointer", fontSize:12, fontWeight:600,
+                    transition:"all .2s", fontFamily:"'Cabinet Grotesk',sans-serif"
+                  }}>{ar}</button>
+                ))}
+              </div>
+            )}
             <div style={{ display:"flex",gap:10 }}>
-              <button onClick={genAI} disabled={!text.trim()} style={{
-                flex:1,background:TH.blueL,border:`1px solid ${TH.blue}25`,borderRadius:13,
-                padding:"13px",cursor:text.trim()?"pointer":"default",
-                display:"flex",alignItems:"center",justifyContent:"center",gap:7,
-                opacity:text.trim()?1:.45,transition:"opacity .2s",
-              }}>
-                <span style={{ fontSize:14,color:TH.blue }}>◆</span>
-                <Cab s={13} fw={700} c={TH.blue}>AI ile Geliştir</Cab>
-              </button>
+              {m.id === "image" ? (
+                  <button onClick={generateImage} disabled={!text.trim() || imgGenLoad} style={{
+                    flex:1,background:TH.purpleL,border:`1px solid ${TH.purple}25`,borderRadius:13,
+                    padding:"13px",cursor:text.trim() && !imgGenLoad ? "pointer" : "default",
+                    display:"flex",alignItems:"center",justifyContent:"center",gap:7,
+                    opacity:text.trim() && !imgGenLoad ? 1 : 0.45,transition:"opacity .2s",
+                  }}>
+                    <span style={{ fontSize:14,color:TH.purple }}>◆</span>
+                    <Cab s={13} fw={700} c={TH.purple}>{imgGenLoad ? "Üretiliyor..." : "AI Görsel Üret"}</Cab>
+                  </button>
+              ) : (
+                <button onClick={genAI} disabled={!text.trim()} style={{
+                  flex:1,background:TH.blueL,border:`1px solid ${TH.blue}25`,borderRadius:13,
+                  padding:"13px",cursor:text.trim()?"pointer":"default",
+                  display:"flex",alignItems:"center",justifyContent:"center",gap:7,
+                  opacity:text.trim()?1:.45,transition:"opacity .2s",
+                }}>
+                  <span style={{ fontSize:14,color:TH.blue }}>◆</span>
+                  <Cab s={13} fw={700} c={TH.blue}>AI ile Geliştir</Cab>
+                </button>
+              )}
               <button onClick={()=>publish(text)} disabled={!text.trim()} style={{
                 flex:1,background:m.c,border:"none",borderRadius:13,
                 padding:"13px",cursor:text.trim()?"pointer":"default",
@@ -1647,6 +1708,12 @@ const CreatorPage = ({ onClose, onPublish }: any) => {
                 <Cab s={13} fw={700} c="#fff">Yayınla {m.icon}</Cab>
               </button>
             </div>
+            {genImageUrl && (
+                <div style={{ marginTop:14, borderRadius:12, overflow:"hidden", border:`1px solid ${TH.border}` }}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={genImageUrl} alt="Generated" style={{ width:"100%", height:"auto", display:"block" }} />
+                </div>
+            )}
           </>
         )}
 
@@ -1793,6 +1860,7 @@ const Intro = ({ done }: any) => {
   useEffect(()=>{
     [350,950,1700].forEach((t,i)=>setTimeout(()=>setP(i+1),t));
     setTimeout(done,2500);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
   return (
     <div style={{ position:"absolute",inset:0,zIndex:200,background:"#fff",
@@ -1826,7 +1894,9 @@ const Intro = ({ done }: any) => {
 
 const ScoreScreen = ({ score, done, dark }: any) => {
   const [vis, setVis] = useState(false);
-  useEffect(()=>{ setTimeout(()=>setVis(true),100); setTimeout(done,3600); },[]);
+  useEffect(()=>{ setTimeout(()=>setVis(true),100); setTimeout(done,3600); 
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[]);
   const label=score>=75?"Zihnin bugün keskin.":score>=55?"Fikirlerin gelişiyor.":score>=35?"Yüzeyde kaldın.":"Düşünce kasın paslandı.";
   return (
     <div style={{ position:"absolute",inset:0,zIndex:190,
@@ -1879,6 +1949,15 @@ const ProfilePage = ({ uid, feed, onToast, onBack, dark, onProfileUpdate }: any)
       USERS.me.av = editData.av;
       onToast("Profil güncellendi", TH.green);
       setIsEditing(false);
+      if (onProfileUpdate) onProfileUpdate();
+    }
+  };
+
+  const handleFollowToggle = () => {
+    if (!isMe && USERS[uid]) {
+      USERS[uid].isFollowing = !USERS[uid].isFollowing;
+      USERS[uid].followers += USERS[uid].isFollowing ? 1 : -1;
+      onToast(USERS[uid].isFollowing ? "Takip ediliyor" : "Takipten çıkıldı", TH.blue);
       if (onProfileUpdate) onProfileUpdate();
     }
   };
@@ -1941,7 +2020,7 @@ const ProfilePage = ({ uid, feed, onToast, onBack, dark, onProfileUpdate }: any)
           )}
 
           {!isEditing && !isMe && (
-            <button style={{ marginTop:10, background:TH.blue, color:"#fff", border:"none", borderRadius:12, padding:"10px 24px", cursor:"pointer", fontFamily:"'Cabinet Grotesk',sans-serif", fontSize:14, fontWeight:600 }}>Takip Et</button>
+            <button onClick={handleFollowToggle} style={{ marginTop:10, background:u?.isFollowing ? TH.bg2 : TH.blue, color:u?.isFollowing ? TH.text : "#fff", border:u?.isFollowing ? `1px solid ${TH.border}` : "none", borderRadius:12, padding:"10px 24px", cursor:"pointer", fontFamily:"'Cabinet Grotesk',sans-serif", fontSize:14, fontWeight:600 }}>{u?.isFollowing ? "Takipten Çık" : "Takip Et"}</button>
           )}
 
           {!isEditing && isMe && (
@@ -2000,6 +2079,7 @@ export function CognisApp() {
       setFeed(f => [{
         id:nid(), uid:"me", type:data.mode||"pulse", ago:"şimdi",
         text:data.text, hl:0, al:0, ec:0, sv:0, agS:[], tags:[], size:"small",
+        ...(data.imageUrl ? { generatedImage: data.imageUrl } : {})
       }, ...f]);
       setView("feed");
     }
@@ -2102,7 +2182,7 @@ export function CognisApp() {
             {activeProfileUid && <ProfilePage uid={activeProfileUid} feed={feed} onToast={showToast} onBack={()=>setActiveProfileUid(null)} dark={dark} onProfileUpdate={triggerAppUpdate} />}
 
             {/* Creator overlay */}
-            {composing && <CreatorPage onClose={()=>setComposing(false)} onPublish={handlePublish}/>}
+            {composing && <CreatorPage onClose={()=>setComposing(false)} onPublish={handlePublish} onToast={showToast}/>}
 
             {/* Toast */}
             {toast && (
